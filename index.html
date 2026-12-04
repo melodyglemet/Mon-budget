@@ -70,7 +70,7 @@
     .badge-orange { background: #FEF3C7; color: var(--orange); }
     .badge-red { background: #FEE2E2; color: var(--red); }
     .badge-blush { background: #F9E5E7; color: #8B3A42; }
-    .row { display: flex; justify-content: space-between; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--cream); }
+    .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--cream); gap: 8px; }
     .row:last-child { border-bottom: none; }
     .btn {
       background: var(--choco);
@@ -129,6 +129,7 @@
     .stat-mini { background: var(--cream); padding: 10px; border-radius: 12px; }
     .stat-mini span { display: block; font-size: 11px; color: #7A6658; }
     .stat-mini strong { font-size: 16px; }
+    .action-group { display: flex; flex-direction: column; align-items: flex-end; gap: 5px; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -163,7 +164,7 @@
 
       if ("serviceWorker" in navigator) {
         const swCode = `
-          const CACHE = 'mon-budget-v1.0.0';
+          const CACHE = 'mon-budget-v1.1.0';
           self.addEventListener('install', e => {
             e.waitUntil(caches.open(CACHE).then(c => c.addAll(['./'])));
             self.skipWaiting();
@@ -282,7 +283,6 @@
     function App() {
       const [tab, setTab] = useState("dashboard");
       const [state, setState] = useState(null);
-      const [savingsTotalCents, setSavingsTotalCents] = useState(0);
 
       useEffect(() => {
         loadFromDB().then((saved) => {
@@ -291,7 +291,7 @@
           } else {
             const mKey = currentMonthKey();
             const init = {
-              version: "1.0.0",
+              version: "1.1.0",
               updatedAt: "2026-12-04",
               activeMonthId: mKey,
               months: { [mKey]: createInitialMonth(mKey, mKey) }
@@ -372,7 +372,74 @@
 
       if (!month || !calc) return <div className="container">Chargement de MON BUDGET...</div>;
 
-      // --- ACTIONS ---
+      // --- ACTIONS REVENUS (ESTIMATION MODIFIABLE + ENCAISSÉ / PAS ENCAISSÉ) ---
+      const editIncomeEstimate = (inc) => {
+        const amtStr = prompt(`Modifier l'estimation prévue pour ${inc.name} (€) :`, (inc.expectedCents / 100).toFixed(2));
+        if (amtStr === null) return;
+        const newExpected = Math.max(0, toCents(amtStr));
+        const newDate = prompt("Jour / date estimée (ex: 28 ou 15/12) :", inc.expectedDate || "") ?? inc.expectedDate;
+        updateMonth((m) => ({
+          ...m,
+          incomes: m.incomes.map((x) => x.id === inc.id ? { ...x, expectedCents: newExpected, expectedDate: newDate } : x)
+        }), `Estimation revenu modifiée : ${inc.name} -> ${fmt(newExpected)}`);
+      };
+
+      const toggleIncomeReceived = (inc) => {
+        const isReceived = inc.status === "reçu";
+        if (!isReceived) {
+          const defaultVal = inc.actualCents > 0 ? inc.actualCents : inc.expectedCents;
+          const amtStr = prompt(`Montant encaissé pour ${inc.name} (€) :`, (defaultVal / 100).toFixed(2));
+          if (amtStr === null) return;
+          const receivedCents = Math.max(0, toCents(amtStr));
+          const adjustBank = confirm("Ajouter ce montant encaissé au solde bancaire réel ?");
+          updateMonth((m) => ({
+            ...m,
+            bankBalanceCents: adjustBank ? m.bankBalanceCents + receivedCents : m.bankBalanceCents,
+            incomes: m.incomes.map((x) => x.id === inc.id ? {
+              ...x,
+              actualCents: receivedCents,
+              actualDate: new Date().toISOString().slice(0, 10),
+              status: "reçu"
+            } : x)
+          }), `Revenu marqué ENCAISSÉ : ${inc.name} (${fmt(receivedCents)})`);
+        } else {
+          const prevReceived = inc.actualCents || inc.expectedCents;
+          const refundBank = confirm(`Marquer ${inc.name} comme PAS ENCAISSÉ ?\n\nOK = repasser en "Pas encaissé" et retirer ${fmt(prevReceived)} du solde bancaire.\nAnnuler = garder le solde bancaire inchangé.`);
+          updateMonth((m) => ({
+            ...m,
+            bankBalanceCents: refundBank ? m.bankBalanceCents - prevReceived : m.bankBalanceCents,
+            incomes: m.incomes.map((x) => x.id === inc.id ? {
+              ...x,
+              actualCents: 0,
+              actualDate: "",
+              status: "attendu"
+            } : x)
+          }), `Revenu repassé en PAS ENCAISSÉ : ${inc.name}`);
+        }
+      };
+
+      const addIncome = () => {
+        const name = prompt("Nom du revenu (ex: Prime, Job étudiant...) :");
+        if (!name) return;
+        const estStr = prompt("Montant estimé (€) :", "0.00");
+        if (estStr === null) return;
+        const expectedCents = Math.max(0, toCents(estStr));
+        const expectedDate = prompt("Date estimée (ex: 15) :", "15") || "15";
+        updateMonth((m) => ({
+          ...m,
+          incomes: [...m.incomes, {
+            id: Date.now().toString(),
+            name,
+            expectedCents,
+            actualCents: 0,
+            expectedDate,
+            actualDate: "",
+            status: "attendu"
+          }]
+        }), `Nouveau revenu ajouté : ${name} (${fmt(expectedCents)})`);
+      };
+
+      // --- AUTRES ACTIONS ---
       const confirmCharge = (id) => {
         const target = month.fixedCharges.find((c) => c.id === id);
         if (!target) return;
@@ -559,8 +626,8 @@
                 <div className="card">
                   <strong>💶 Revenus du mois</strong>
                   <div className="grid-2" style={{ marginTop: 10 }}>
-                    <div className="stat-mini"><span>Prévisionnels</span><strong>{fmt(calc.incExpectedCents)}</strong></div>
-                    <div className="stat-mini"><span>Réellement reçus</span><strong style={{ color: "var(--green)" }}>{fmt(calc.incReceivedCents)}</strong></div>
+                    <div className="stat-mini"><span>Estimés</span><strong>{fmt(calc.incExpectedCents)}</strong></div>
+                    <div className="stat-mini"><span>Encaissés</span><strong style={{ color: "var(--green)" }}>{fmt(calc.incReceivedCents)}</strong></div>
                   </div>
                 </div>
 
@@ -578,30 +645,42 @@
             {tab === "bank" && (
               <>
                 <div className="card">
-                  <strong>💶 Mes Revenus</strong>
-                  {month.incomes.map((inc) => (
-                    <div className="row" key={inc.id}>
-                      <div>
-                        <div style={{ fontWeight: 600 }}>{inc.name}</div>
-                        <small>Prévu le {inc.expectedDate} • {fmt(inc.expectedCents)}</small>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                    <strong>💶 Mes Revenus (Estimations & Encaissements)</strong>
+                    <button className="btn btn-sm btn-blush" onClick={addIncome}>+ Ajouter</button>
+                  </div>
+                  {month.incomes.map((inc) => {
+                    const isReceived = inc.status === "reçu";
+                    return (
+                      <div className="row" key={inc.id}>
+                        <div>
+                          <div style={{ fontWeight: 600 }}>{inc.name}</div>
+                          <small>
+                            Prévu le {inc.expectedDate || "—"} • Estimé : <strong>{fmt(inc.expectedCents)}</strong>
+                          </small>
+                          <div style={{ marginTop: 4 }}>
+                            <span className={`badge ${isReceived ? "badge-green" : "badge-orange"}`}>
+                              {isReceived ? `Encaissé (${fmt(inc.actualCents)})` : "Pas encaissé"}
+                            </span>
+                          </div>
+                        </div>
+                        <div className="action-group">
+                          <button
+                            className={`btn btn-sm ${isReceived ? "btn-outline" : "btn-caramel"}`}
+                            onClick={() => toggleIncomeReceived(inc)}
+                          >
+                            {isReceived ? "Marquer pas encaissé" : "Marquer encaissé"}
+                          </button>
+                          <button
+                            className="btn btn-sm btn-outline"
+                            onClick={() => editIncomeEstimate(inc)}
+                          >
+                            ✏️ Modifier estimation
+                          </button>
+                        </div>
                       </div>
-                      <button
-                        className={`btn btn-sm ${inc.status === "reçu" ? "badge-green" : "btn-outline"}`}
-                        onClick={() => {
-                          const amt = prompt(`Montant réellement reçu pour ${inc.name} (€) :`, (inc.expectedCents / 100).toFixed(2));
-                          if (amt === null) return;
-                          const val = toCents(amt);
-                          updateMonth((m) => ({
-                            ...m,
-                            bankBalanceCents: inc.status !== "reçu" ? m.bankBalanceCents + val : m.bankBalanceCents,
-                            incomes: m.incomes.map((x) => x.id === inc.id ? { ...x, actualCents: val, actualDate: new Date().toISOString().slice(0, 10), status: "reçu" } : x)
-                          }), `Revenu encaissé : ${inc.name} (${fmt(val)})`);
-                        }}
-                      >
-                        {inc.status === "reçu" ? `✅ Reçu (${fmt(inc.actualCents)})` : "Encaisser"}
-                      </button>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
 
                 <div className="card">
